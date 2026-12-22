@@ -2,7 +2,7 @@ Short:        iperf3 network speed test (port, 68k)
 Uploader:
 Author:       ESnet / Lawrence Berkeley National Laboratory
 Type:         comm/tcp
-Version:      3.15-amiga1
+Version:      3.15-amiga2
 Architecture: m68k-amigaos >= 2.0.4
 
 Unofficial AmigaOS port of iperf3 (https://github.com/esnet/iperf).
@@ -39,6 +39,20 @@ DIFFERENCES TO OTHER SYSTEMS
     leave the server reachable from the internet.
   - The UDP hello of iperf3 has no fixed byte order. This port uses that of
     PCs, so UDP does not work with other big endian systems; TCP does.
+
+PROBLEMS
+  Please report them at the address below. A trace helps:
+    SetEnv IPERF3TRACE T:iperf3.trace
+    iperf3 -c <pc>
+    UnSetEnv IPERF3TRACE
+
+HISTORY
+  3.15-amiga2  - Hang fixed: the client connected, but sent no data and never
+                 ended when the answer of the server took a moment.
+               - Time from the E clock (1.4 us) instead of 20 ms steps.
+               - Break signal used as the WaitSelect() autodoc demands.
+               - Trace option.
+  3.15-amiga1  First version.
 
 Source: https://github.com/suessthomas/iperf3-amiga
 src/ holds the patch against tag 3.15 and the new files (directory

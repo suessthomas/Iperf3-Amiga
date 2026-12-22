@@ -15,6 +15,7 @@
 #include <dos/dos.h>
 #include <devices/timer.h>
 #include <proto/exec.h>
+#include <proto/dos.h>
 #include <proto/timer.h>
 #include <proto/bsdsocket.h>
 #include <sys/filio.h>
@@ -23,7 +24,7 @@
 #define MAX_SOCK 64
 
 const char ver_tag[] __attribute__((used)) =
-    "$VER: iperf3 3.15.1 (" AMIGA_DATE ") AmigaOS port, " AMIGA_CPU;
+    "$VER: iperf3 3.15.2 (" AMIGA_DATE ") AmigaOS port, " AMIGA_CPU;
 
 struct Library *SocketBase;
 struct Device *TimerBase;
@@ -32,6 +33,61 @@ const struct in6_addr ami_in6addr_any;
 static struct timerequest timer_req;
 static int timer_open;
 static unsigned char nonblock[MAX_SOCK];
+
+/* ---- trace ------------------------------------------------------------
+ *
+ * "SetEnv IPERF3TRACE <file>" writes the first socket calls and one summary
+ * line per second to a file, to find out what a TCP/IP stack does differently.
+ */
+static BPTR trace_fh;
+static int trace_lines = 300;
+static ULONG n_select, n_ready, n_send, n_recv, trace_sec;
+
+static void
+trace(const char *fmt, ...)
+{
+    char buf[200];
+    struct timeval tv;
+    va_list ap;
+    int n;
+
+    if (!trace_fh || trace_lines <= 0)
+	return;
+    trace_lines--;
+    ami_time(&tv);
+    n = snprintf(buf, sizeof(buf), "%3ld.%06ld ", (long) tv.tv_sec % 1000, (long) tv.tv_usec);
+    va_start(ap, fmt);
+    vsnprintf(buf + n, sizeof(buf) - n, fmt, ap);
+    va_end(ap);
+    Write(trace_fh, buf, strlen(buf));
+}
+
+static void
+trace_summary(void)
+{
+    struct timeval tv;
+
+    if (!trace_fh)
+	return;
+    ami_time(&tv);
+    if ((ULONG) tv.tv_sec == trace_sec)
+	return;
+    trace_sec = tv.tv_sec;
+    if (trace_lines < 60)
+	trace_lines = 60;	/* the summaries always get through */
+    trace("== select %lu (ready at once %lu) send %lu recv %lu\n",
+	  n_select, n_ready, n_send, n_recv);
+    n_select = n_ready = n_send = n_recv = 0;
+}
+
+static void
+trace_open(void)
+{
+    char name[128];
+
+    if (GetVar((APTR) "IPERF3TRACE", (APTR) name, sizeof(name), 0) > 0)
+	trace_fh = Open((APTR) name, MODE_NEWFILE);
+}
 
 /* ---- Ctrl-C ---------------------------------------------------------- */
 
@@ -134,11 +190,27 @@ ami_recvfrom(int s, void *buf, size_t len, int flags, struct sockaddr *a, sockle
 int
 ami_select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *tv)
 {
-    ULONG sigs = SIGBREAKF_CTRL_C;
-    int rc = WaitSelect(n, (APTR) r, (APTR) w, (APTR) e, (APTR) tv, &sigs);
+    /*
+     * No signal mask: Ctrl-C is the break signal of the library already, and
+     * the two must not overlap (WaitSelect() autodoc). It returns EINTR.
+     */
+    ULONG r0 = r ? r->__fds_bits[0] : 0, w0 = w ? w->__fds_bits[0] : 0;
+    struct timeval t0, t1;
+    int rc;
 
-    if (sigs & SIGBREAKF_CTRL_C)
-	check_break(1);
+    if (trace_fh)
+	ami_time(&t0);
+    rc = WaitSelect(n, (APTR) r, (APTR) w, (APTR) e, (APTR) tv, NULL);
+    if (trace_fh) {
+	ami_time(&t1);
+	n_select++;
+	if (rc > 0 && (t1.tv_sec - t0.tv_sec) * 1000000 + t1.tv_usec - t0.tv_usec < 1000)
+	    n_ready++;
+	trace("select n=%d r=%lx w=%lx t=%ld.%06ld -> %d r=%lx w=%lx errno=%d\n", n, r0, w0,
+	      tv ? (long) tv->tv_sec : -1L, tv ? (long) tv->tv_usec : 0L, rc,
+	      r ? r->__fds_bits[0] : 0, w ? w->__fds_bits[0] : 0, rc < 0 ? errno : 0);
+	trace_summary();
+    }
     return sockret(rc);
 }
 
@@ -186,6 +258,7 @@ ami_fcntl(int s, int cmd, ...)
 	va_end(ap);
 	if (IoctlSocket(s, FIONBIO, (APTR) &on) < 0)
 	    return -1;
+	trace("nonblocking %d = %ld\n", s, on);
 	nonblock[s] = on;
 	return 0;
     }
@@ -204,7 +277,10 @@ ami_read(int fd, void *buf, size_t len)
 {
     if (fd >= AMI_FILE)
 	return read(fd - AMI_FILE, buf, len);
-    return sockret(recv(fd, buf, len, 0));
+    len = recv(fd, buf, len, 0);
+    n_recv++;
+    trace("recv %d -> %ld errno=%d\n", fd, (long) len, (long) len < 0 ? errno : 0);
+    return sockret(len);
 }
 
 ssize_t
@@ -212,7 +288,10 @@ ami_write(int fd, const void *buf, size_t len)
 {
     if (fd >= AMI_FILE)
 	return write(fd - AMI_FILE, buf, len);
-    return sockret(send(fd, (APTR) buf, len, 0));
+    len = send(fd, (APTR) buf, len, 0);
+    n_send++;
+    trace("send %d -> %ld errno=%d\n", fd, (long) len, (long) len < 0 ? errno : 0);
+    return sockret(len);
 }
 
 int
@@ -330,10 +409,47 @@ ami_inet_pton(int af, const char *src, void *dst)
 
 /* ---- time and system ------------------------------------------------- */
 
+/*
+ * GetSysTime() only advances with the vertical blank (20 ms), so count the
+ * E clock (about 1.4 us) from the system time at the first call.
+ */
 int
 ami_time(struct timeval *tv)
 {
-    GetSysTime((APTR) tv);
+    static struct EClockVal last;
+    static uint32_t freq, frac, ticks, secs;
+    struct EClockVal ev;
+    uint32_t d, usec;
+
+    d = ReadEClock(&ev);
+    if (!freq) {
+	struct timeval now;
+
+	GetSysTime((APTR) &now);
+	freq = d;
+	/* microseconds per tick - 1, as 13 bit fraction (0.41 or 0.40) */
+	frac = ((1000000UL - freq) << 12) / (freq >> 1);
+	secs = now.tv_sec;
+	last = ev;
+    }
+    d = ev.ev_lo - last.ev_lo;
+    if (d > 0xf0000000UL || ev.ev_hi - last.ev_hi > (ev.ev_lo < last.ev_lo)) {
+	/* over an hour since the last call */
+	uint64_t t = (((uint64_t) ev.ev_hi << 32) | ev.ev_lo)
+		   - (((uint64_t) last.ev_hi << 32) | last.ev_lo) + ticks;
+	secs += t / freq;
+	ticks = t % freq;
+    } else {
+	ticks += d;
+	if (ticks >= freq) {
+	    secs += ticks / freq;
+	    ticks %= freq;
+	}
+    }
+    last = ev;
+    usec = ticks + ((ticks * frac) >> 13);
+    tv->tv_sec = secs;
+    tv->tv_usec = usec > 999999 ? 999999 : usec;
     return 0;
 }
 
@@ -468,6 +584,7 @@ open_all(void)
 	fprintf(stderr, "iperf3: cannot set up bsdsocket.library\n");
 	return 0;
     }
+    trace_open();
     return 1;
 }
 
@@ -490,6 +607,8 @@ main(int argc, char **argv)
 	    fprintf(stderr, "iperf3: out of memory\n");
     }
     fflush(stdout);
+    if (trace_fh)
+	Close(trace_fh);
     if (SocketBase)
 	CloseLibrary(SocketBase);	/* also closes open sockets */
     if (timer_open)

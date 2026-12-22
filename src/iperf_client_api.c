@@ -566,6 +566,14 @@ iperf_run_client(struct iperf_test * test)
     while (test->state != IPERF_DONE) {
 	memcpy(&read_set, &test->read_set, sizeof(fd_set));
 	memcpy(&write_set, &test->write_set, sizeof(fd_set));
+
+	/*
+	 * An idle stream socket is always writable: selecting it outside of the
+	 * running test makes this a busy loop, which on AmigaOS can keep the
+	 * TCP/IP stack from ever receiving the next control message.
+	 */
+	if (test->state != TEST_RUNNING)
+	    FD_ZERO(&write_set);
 	iperf_time_now(&now);
 	timeout = tmr_timeout(&now);
 
