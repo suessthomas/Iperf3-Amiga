@@ -5,8 +5,16 @@ It measures the TCP and UDP throughput between an Amiga and any other computer
 running iperf3, in both directions.
 
 **Status: beta.** All functions below were tested in FS-UAE against iperf3
-3.22.2 on Linux. Reports from real hardware with Roadshow, AmiTCP or Miami are
-welcome, please open an issue.
+3.22.2 on Linux. On real hardware, TCP sending works with 3.15-amiga2:
+
+| Machine | TCP/IP stack | Tested |
+|---|---|---|
+| Amiga 2000, 68060, ZZ9000 | Roadshow | client to a Windows 11 PC, server for the Amiga 500 |
+| Amiga 500, 68030 | Roadshow | client to a Windows 11 PC and to the Amiga 2000 |
+
+UDP and the reverse direction (`-R`) are not yet tested on real hardware.
+Reports from other machines, network cards and stacks are welcome, please open
+an issue.
 
 ## Download
 
