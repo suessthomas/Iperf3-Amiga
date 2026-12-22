@@ -1,0 +1,45 @@
+Short:        iperf3 network speed test (port, 68k)
+Uploader:
+Author:       ESnet / Lawrence Berkeley National Laboratory
+Type:         comm/tcp
+Version:      3.15-amiga1
+Architecture: m68k-amigaos >= 2.0.4
+
+Unofficial AmigaOS port of iperf3 (https://github.com/esnet/iperf).
+Measures TCP and UDP throughput between the Amiga and any other computer
+with iperf3, in both directions. Needs a TCP/IP stack with
+bsdsocket.library V4 (Roadshow, AmiTCP, Miami, UAE).
+
+  iperf3.060   68060
+  iperf3.020   68020, 68030, 68040
+  iperf3.000   68000, 68010
+Copy the right one to C: as "iperf3". No FPU and no Stack command needed.
+
+EXAMPLES
+  Amiga as server, nothing to configure on the PC:
+    Amiga:  iperf3 -s                  (Ctrl-C ends it)
+    PC:     iperf3 -c <amiga>          PC -> Amiga
+            iperf3 -c <amiga> -R       Amiga -> PC
+  Amiga as client, PC runs "iperf3 -s":
+    iperf3 -c <pc>                     Amiga -> PC
+    iperf3 -c <pc> -R                  PC -> Amiga
+    iperf3 -c <pc> -w 64K              with 64 KB socket buffers
+    iperf3 -c <pc> -l 8K               with 8 KB per send/receive call
+    iperf3 -c <pc> -u -b 5M            UDP at 5 Mbit/s, shows losses
+  -f K shows KBytes per second, -t 20 measures for 20 seconds.
+
+DIFFERENCES TO OTHER SYSTEMS
+  - Based on iperf 3.15, the last version without threads: a bsdsocket
+    descriptor belongs to one task. Talks to newer versions (tested with
+    3.22.2).
+  - IPv4 only, no authentication, no -D (use Run), no CPU load (always 0 %),
+    no retransmit counter when the Amiga sends.
+  - The JSON type checks (CVE-2024-53580) and the limits for parameters from
+    the client (CVE-2026-148288) of later versions are included. Still, do not
+    leave the server reachable from the internet.
+  - The UDP hello of iperf3 has no fixed byte order. This port uses that of
+    PCs, so UDP does not work with other big endian systems; TCP does.
+
+Source: https://github.com/suessthomas/iperf3-amiga
+src/ holds the patch against tag 3.15 and the new files (directory
+amiga/). License: BSD, see LICENSE.

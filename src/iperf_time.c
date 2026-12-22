@@ -31,7 +31,19 @@
 #include "iperf_config.h"
 #include "iperf_time.h"
 
-#ifdef HAVE_CLOCK_GETTIME
+#ifdef __amigaos__
+
+int
+iperf_time_now(struct iperf_time *time1)
+{
+    struct timeval tv;
+    int result = ami_time(&tv);
+    time1->secs = tv.tv_sec;
+    time1->usecs = tv.tv_usec;
+    return result;
+}
+
+#elif defined(HAVE_CLOCK_GETTIME)
 
 #include <time.h>
 

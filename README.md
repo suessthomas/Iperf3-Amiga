@@ -1,181 +1,78 @@
-iperf3:  A TCP, UDP, and SCTP network bandwidth measurement tool
-================================================================
+# iperf3 for AmigaOS (68k)
 
-Summary
--------
+Unofficial port of [iperf3](https://github.com/esnet/iperf) to classic AmigaOS.
+It measures the TCP and UDP throughput between an Amiga and any other computer
+running iperf3, in both directions.
 
-iperf is a tool for active measurements of the maximum achievable
-bandwidth on IP networks.  It supports tuning of various parameters
-related to timing, protocols, and buffers.  For each test it reports
-the measured throughput / bitrate, loss, and other parameters.
+**Status: beta.** All functions below were tested in FS-UAE against iperf3
+3.22.2 on Linux. Reports from real hardware with Roadshow, AmiTCP or Miami are
+welcome, please open an issue.
 
-This version, sometimes referred to as iperf3, is a redesign of an
-original version developed at NLANR/DAST.  iperf3 is a new
-implementation from scratch, with the goal of a smaller, simpler code
-base, and a library version of the functionality that can be used in
-other programs. iperf3 also has a number of features found in other tools
-such as nuttcp and netperf, but were missing from the original iperf.
-These include, for example, a zero-copy mode and optional JSON output.
-Note that iperf3 is *not* backwards compatible with the original iperf.
+## Download
 
-Primary development for iperf3 takes place on Ubuntu Linux, FreeBSD,
-and macOS.  At this time, these are the only officially supported
-platforms, however there have been some reports of success with
-OpenBSD, NetBSD, Android, Solaris, and other Linux distributions.
+Get the `.lha` from the [releases](../../releases) and copy the right file to
+`C:` as `iperf3`:
 
-iperf3 is principally developed by ESnet / Lawrence Berkeley National
-Laboratory.  It is released under a three-clause BSD license.
+| File | CPU |
+|---|---|
+| `iperf3.060` | 68060 |
+| `iperf3.020` | 68020, 68030, 68040 |
+| `iperf3.000` | 68000, 68010 |
 
-For more information see: https://software.es.net/iperf
+Requirements: AmigaOS 2.04 or newer and a TCP/IP stack with
+`bsdsocket.library` V4. No FPU and no `Stack` command needed.
 
-Source code and issue tracker: https://github.com/esnet/iperf
+## Usage
 
-Discussion forums: https://github.com/esnet/iperf/discussions
+Easiest with the Amiga as server:
 
-Obtaining iperf3
-----------------
+```
+Amiga:  iperf3 -s                 (Ctrl-C ends it)
+PC:     iperf3 -c <amiga>         PC -> Amiga
+        iperf3 -c <amiga> -R      Amiga -> PC
+```
 
-Downloads of iperf3 are available at:
+With the Amiga as client, while the PC runs `iperf3 -s`:
 
-    https://downloads.es.net/pub/iperf/
+```
+iperf3 -c <pc>                    Amiga -> PC
+iperf3 -c <pc> -R                 PC -> Amiga
+iperf3 -c <pc> -w 64K             with 64 KB socket buffers
+iperf3 -c <pc> -l 8K              with 8 KB per send/receive call
+iperf3 -c <pc> -u -b 5M           UDP at 5 Mbit/s, shows losses
+```
 
-To check out the most recent code, clone the git repository at:
+`iperf3 --help` lists all options.
 
-    https://github.com/esnet/iperf.git
+## Differences to other systems
 
-Building iperf3
----------------
+- Based on iperf 3.15, the last version without threads: a `bsdsocket.library`
+  descriptor belongs to one task. It talks to newer versions.
+- IPv4 only, no authentication, no `-D` (use `Run`), no CPU load (always 0 %),
+  no retransmit counter when the Amiga sends.
+- The JSON type checks (CVE-2024-53580) and the limits for parameters from the
+  client (CVE-2026-148288) of later versions are included. Still, do not leave
+  the server reachable from the internet.
+- iperf3 sends its UDP hello in host byte order. This port uses the order of
+  PCs, so UDP does not work with other big endian systems; TCP does.
 
-### Prerequisites: ###
+## Building
 
-None.
+The compiler is the Docker image `sacredbanana/amiga-compiler:m68k-amigaos`:
 
-### Building ###
+```
+docker run --rm -v "$PWD":/w -w /w/amiga sacredbanana/amiga-compiler:m68k-amigaos make -j8
+```
 
-    ./configure; make; make install
+The programs end up in `amiga/out/`. The Amiga layer is in `amiga/`
+(`amiga_net.c`, `amiga_compat.h`); the changes to the iperf3 sources are small
+and marked with `__amigaos__`. `amiga/test/` holds the FS-UAE test scripts as
+used by the author; their paths need adapting.
 
-(Note: If configure fails, try running `./bootstrap.sh` first)
+## License
 
-Invoking iperf3
----------------
-
-iperf3 includes a manual page listing all of the command-line options.
-The manual page is the most up-to-date reference to the various flags and parameters.
-
-For sample command line usage, see:
-
-https://fasterdata.es.net/performance-testing/network-troubleshooting-tools/iperf/
-
-Using the default options, iperf is meant to show typical well
-designed application performance.  "Typical well designed application"
-means avoiding artificial enhancements that work only for testing
-(such as splice()'ing the data to /dev/null).  iperf does also have
-flags for "extreme best case" optimizations, but they must be
-explicitly activated.
-
-These flags include:
-
-    -Z, --zerocopy            use a 'zero copy' sendfile() method of sending data
-    -A, --affinity n/n,m      set CPU affinity
-
-Bug and Security Reports
-------------------------
-
-Before submitting a bug report, please make sure you're running the
-latest version of the code, and confirm that your issue has not
-already been fixed.  Then submit to the iperf3 issue tracker on
-GitHub:
-
-https://github.com/esnet/iperf/issues
-
-In your issue submission, please indicate the version of iperf3 and
-what platform you're trying to run on (provide the platform
-information even if you're not using a supported platform, we
-*might* be able to help anyway).  Exact command-line arguments will
-help us recreate your problem.  If you're getting error messages,
-please include them verbatim if possible, but remember to sanitize any
-sensitive information.
-
-If you have a question about usage or about the code, please do *not*
-submit an issue.  Please use one of the mailing lists for that.
-
-If you suspect there is a potential security issue, please contact the
-developers at:
-
-iperf@es.net
-
-Relation to iperf 2.x
----------------------
-
-Although iperf2 and iperf3 both measure network performance,
-they are not compatible with each other.
-The projects (as of mid-2021) are in active, but separate, development.
-The continuing iperf2 development
-project can be found at https://sourceforge.net/projects/iperf2/.
-
-iperf3 contains a number of options and functions not present in
-iperf2.  In addition, some flags are changed from their iperf2
-counterparts:
-
-    -C, --linux-congestion    set congestion control algorithm (Linux only)
-                              (-Z in iperf2)
-    --bidir                   bidirectional testing mode
-                              (-d in iperf2)
-
-Some iperf2 options are not available in iperf3:
-
-    -r, --tradeoff           Do a bidirectional test individually
-    -T, --ttl                time-to-live, for multicast (default 1)
-    -x, --reportexclude [CDMSV]   exclude C(connection) D(data) M(multicast)
-                                  S(settings) V(server) reports
-    -y, --reportstyle C      report as a Comma-Separated Values
-
-Also removed is the ability to set the options via environment
-variables.
-
-Known Issues
-------------
-
-A set of known issues is maintained on the iperf3 Web pages:
-
-https://software.es.net/iperf/dev.html#known-issues
-
-Links
------
-
-This section lists links to user-contributed Web pages regarding
-iperf3.  ESnet and Lawrence Berkeley National Laboratory bear no
-responsibility for the content of these pages.
-
-* Installation instructions for Debian Linux (by Cameron Camp
-  <cameron@ivdatacenter.com>):
-
-  http://cheatsheet.logicalwebhost.com/iperf-network-testing/
-
-Copyright
----------
-
-iperf, Copyright (c) 2014-2023, The Regents of the University of
-California, through Lawrence Berkeley National Laboratory (subject
-to receipt of any required approvals from the U.S. Dept. of
-Energy).  All rights reserved.
-
-If you have questions about your rights to use or distribute this
-software, please contact Berkeley Lab's Technology Transfer
-Department at TTD@lbl.gov.
-
-NOTICE.  This software is owned by the U.S. Department of Energy.
-As such, the U.S. Government has been granted for itself and others
-acting on its behalf a paid-up, nonexclusive, irrevocable,
-worldwide license in the Software to reproduce, prepare derivative
-works, and perform publicly and display publicly.  Beginning five
-(5) years after the date permission to assert copyright is obtained
-from the U.S. Department of Energy, and subject to any subsequent
-five (5) year renewals, the U.S. Government is granted for itself
-and others acting on its behalf a paid-up, nonexclusive,
-irrevocable, worldwide license in the Software to reproduce,
-prepare derivative works, distribute copies to the public, perform
-publicly and display publicly, and to permit others to do so.
-
-This code is distributed under a BSD style license, see the LICENSE
-file for complete information.
+iperf3 is Copyright (c) 2014-2023 The Regents of the University of California,
+through Lawrence Berkeley National Laboratory, and comes under a BSD style
+license, see [LICENSE](LICENSE). The port is under the same license. It is not
+affiliated with or endorsed by ESnet or Berkeley Lab. The original readme is in
+[README.upstream.md](README.upstream.md).

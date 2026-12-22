@@ -1,0 +1,498 @@
+/*
+ * AmigaOS 68k layer for iperf3: bsdsocket.library, timer.device, start-up.
+ *
+ * bsdsocket.library descriptors belong to the task that opened the library,
+ * so everything here runs in the one task of the program. That is why the
+ * port is based on iperf 3.15, the last version without threads.
+ */
+#define AMIGA_IMPL
+#include "amiga_compat.h"
+
+#include <setjmp.h>
+#include <stdarg.h>
+#include <exec/execbase.h>
+#include <exec/memory.h>
+#include <dos/dos.h>
+#include <devices/timer.h>
+#include <proto/exec.h>
+#include <proto/timer.h>
+#include <proto/bsdsocket.h>
+#include <sys/filio.h>
+
+#define STACK_SIZE 65536
+#define MAX_SOCK 64
+
+const char ver_tag[] __attribute__((used)) =
+    "$VER: iperf3 3.15.1 (" AMIGA_DATE ") AmigaOS port, " AMIGA_CPU;
+
+struct Library *SocketBase;
+struct Device *TimerBase;
+const struct in6_addr ami_in6addr_any;
+
+static struct timerequest timer_req;
+static int timer_open;
+static unsigned char nonblock[MAX_SOCK];
+
+/* ---- Ctrl-C ---------------------------------------------------------- */
+
+/* The signal handler of iperf3 (main.c) longjmps out and ends the test. */
+static void
+check_break(int interrupted)
+{
+    ULONG got = SetSignal(0, SIGBREAKF_CTRL_C);
+    if (interrupted || (got & SIGBREAKF_CTRL_C))
+	raise(SIGINT);
+}
+
+static long
+sockret(long r)
+{
+    if (r < 0 && errno == EINTR)
+	check_break(1);
+    return r;
+}
+
+/* ---- sockets --------------------------------------------------------- */
+
+static void
+note_blocking(int s)
+{
+    if (s >= 0 && s < MAX_SOCK)
+	nonblock[s] = 0;
+}
+
+int
+ami_socket(int domain, int type, int proto)
+{
+    int s = socket(domain, type, proto);
+    note_blocking(s);
+    return sockret(s);
+}
+
+int
+ami_bind(int s, const struct sockaddr *a, socklen_t len)
+{
+    return sockret(bind(s, (struct sockaddr *) a, len));
+}
+
+int
+ami_listen(int s, int backlog)
+{
+    return sockret(listen(s, backlog > 5 ? 5 : backlog));
+}
+
+int
+ami_accept(int s, struct sockaddr *a, socklen_t *len)
+{
+    int n = accept(s, a, len);
+    note_blocking(n);
+    return sockret(n);
+}
+
+int
+ami_connect(int s, const struct sockaddr *a, socklen_t len)
+{
+    return sockret(connect(s, (struct sockaddr *) a, len));
+}
+
+int
+ami_getsockname(int s, struct sockaddr *a, socklen_t *len)
+{
+    return getsockname(s, a, len);
+}
+
+int
+ami_getpeername(int s, struct sockaddr *a, socklen_t *len)
+{
+    return getpeername(s, a, len);
+}
+
+int
+ami_getsockopt(int s, int level, int name, void *val, socklen_t *len)
+{
+    return getsockopt(s, level, name, val, len);
+}
+
+int
+ami_setsockopt(int s, int level, int name, const void *val, socklen_t len)
+{
+    return setsockopt(s, level, name, (void *) val, len);
+}
+
+ssize_t
+ami_recv(int s, void *buf, size_t len, int flags)
+{
+    return sockret(recv(s, buf, len, flags));
+}
+
+ssize_t
+ami_recvfrom(int s, void *buf, size_t len, int flags, struct sockaddr *a, socklen_t *alen)
+{
+    return sockret(recvfrom(s, buf, len, flags, a, alen));
+}
+
+int
+ami_select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *tv)
+{
+    ULONG sigs = SIGBREAKF_CTRL_C;
+    int rc = WaitSelect(n, (APTR) r, (APTR) w, (APTR) e, (APTR) tv, &sigs);
+
+    if (sigs & SIGBREAKF_CTRL_C)
+	check_break(1);
+    return sockret(rc);
+}
+
+/* only used for "wait until connected" */
+int
+ami_poll(struct ami_pollfd *p, unsigned n, int ms)
+{
+    fd_set w, e;
+    struct timeval tv;
+    int r;
+
+    if (n != 1) {
+	errno = EINVAL;
+	return -1;
+    }
+    FD_ZERO(&w);
+    FD_ZERO(&e);
+    FD_SET(p->fd, &w);
+    FD_SET(p->fd, &e);
+    tv.tv_sec = ms / 1000;
+    tv.tv_usec = (ms % 1000) * 1000;
+    r = ami_select(p->fd + 1, NULL, &w, &e, ms < 0 ? NULL : &tv);
+    if (r > 0) {
+	p->revents = p->events;
+	r = 1;
+    }
+    return r;
+}
+
+int
+ami_fcntl(int s, int cmd, ...)
+{
+    if (s < 0 || s >= MAX_SOCK) {
+	errno = EBADF;
+	return -1;
+    }
+    if (cmd == F_GETFL)
+	return nonblock[s] ? O_NONBLOCK : 0;
+    if (cmd == F_SETFL) {
+	va_list ap;
+	LONG on;
+
+	va_start(ap, cmd);
+	on = (va_arg(ap, int) & O_NONBLOCK) ? 1 : 0;
+	va_end(ap);
+	if (IoctlSocket(s, FIONBIO, (APTR) &on) < 0)
+	    return -1;
+	nonblock[s] = on;
+	return 0;
+    }
+    errno = EINVAL;
+    return -1;
+}
+
+int
+ami_is_nonblocking(int s)
+{
+    return s >= 0 && s < MAX_SOCK && nonblock[s];
+}
+
+ssize_t
+ami_read(int fd, void *buf, size_t len)
+{
+    if (fd >= AMI_FILE)
+	return read(fd - AMI_FILE, buf, len);
+    return sockret(recv(fd, buf, len, 0));
+}
+
+ssize_t
+ami_write(int fd, const void *buf, size_t len)
+{
+    if (fd >= AMI_FILE)
+	return write(fd - AMI_FILE, buf, len);
+    return sockret(send(fd, (APTR) buf, len, 0));
+}
+
+int
+ami_open(const char *name, int flags, ...)
+{
+    int fd = open(name, flags, 0666);
+    return fd < 0 ? fd : fd + AMI_FILE;
+}
+
+int
+ami_close(int fd)
+{
+    if (fd >= AMI_FILE)
+	return close(fd - AMI_FILE);
+    if (fd < 0) {
+	errno = EBADF;
+	return -1;
+    }
+    note_blocking(fd);
+    return CloseSocket(fd);
+}
+
+/* ---- names and addresses (IPv4) -------------------------------------- */
+
+static int
+parse_ip4(const char *s, uint32_t *out)
+{
+    uint32_t addr = 0;
+    int i;
+
+    for (i = 0; i < 4; i++) {
+	unsigned v = 0, digits = 0;
+	while (*s >= '0' && *s <= '9') {
+	    v = v * 10 + (*s++ - '0');
+	    if (++digits > 3 || v > 255)
+		return 0;
+	}
+	if (!digits || *s != (i < 3 ? '.' : '\0'))
+	    return 0;
+	s++;
+	addr = (addr << 8) | v;
+    }
+    *out = htonl(addr);
+    return 1;
+}
+
+int
+ami_getaddrinfo(const char *node, const char *service, const struct addrinfo *h, struct addrinfo **res)
+{
+    struct { struct addrinfo ai; struct sockaddr_in sin; } *p;
+    uint32_t addr;
+
+    *res = NULL;
+    if (h && h->ai_family != AF_UNSPEC && h->ai_family != AF_INET)
+	return EAI_FAMILY;
+    if (!node)
+	addr = htonl(h && (h->ai_flags & AI_PASSIVE) ? 0x00000000UL : 0x7f000001UL);
+    else if (!parse_ip4(node, &addr)) {
+	struct hostent *he = gethostbyname((APTR) node);
+	if (!he || he->h_addrtype != AF_INET || !he->h_addr_list[0]) {
+	    check_break(0);
+	    return EAI_NONAME;
+	}
+	memcpy(&addr, he->h_addr_list[0], 4);
+    }
+    if (!(p = calloc(1, sizeof(*p))))
+	return EAI_MEMORY;
+    p->sin.sin_len = sizeof(p->sin);
+    p->sin.sin_family = AF_INET;
+    p->sin.sin_port = htons(service ? atoi(service) : 0);
+    p->sin.sin_addr.s_addr = addr;
+    p->ai.ai_family = AF_INET;
+    p->ai.ai_socktype = h ? h->ai_socktype : 0;
+    p->ai.ai_addrlen = sizeof(p->sin);
+    p->ai.ai_addr = (struct sockaddr *) &p->sin;
+    *res = &p->ai;
+    return 0;
+}
+
+void
+ami_freeaddrinfo(struct addrinfo *ai)
+{
+    free(ai);
+}
+
+const char *
+ami_gai_strerror(int e)
+{
+    switch (e) {
+	case EAI_FAMILY: return "address family not supported (this port is IPv4 only)";
+	case EAI_NONAME: return "host name unknown";
+	case EAI_MEMORY: return "out of memory";
+	default:	 return "name lookup failed";
+    }
+}
+
+const char *
+ami_inet_ntop(int af, const void *src, char *dst, socklen_t size)
+{
+    const unsigned char *b = src;
+
+    if (af != AF_INET) {
+	errno = EAFNOSUPPORT;
+	return NULL;
+    }
+    snprintf(dst, size, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+    return dst;
+}
+
+int
+ami_inet_pton(int af, const char *src, void *dst)
+{
+    return af == AF_INET ? parse_ip4(src, dst) : 0;
+}
+
+/* ---- time and system ------------------------------------------------- */
+
+int
+ami_time(struct timeval *tv)
+{
+    GetSysTime((APTR) tv);
+    return 0;
+}
+
+/* exec keeps no CPU time per task, so iperf3 reports 0 % CPU load */
+int
+ami_getrusage(int who, struct ami_rusage *r)
+{
+    memset(r, 0, sizeof(*r));
+    return 0;
+}
+
+clock_t
+ami_clock(void)
+{
+    return 0;
+}
+
+int
+ami_uname(struct ami_utsname *u)
+{
+    UWORD f = SysBase->AttnFlags;
+
+    memset(u, 0, sizeof(*u));
+    strcpy(u->sysname, "AmigaOS");
+    if (gethostname(u->nodename, sizeof(u->nodename) - 1) < 0 || !u->nodename[0])
+	strcpy(u->nodename, "amiga");
+    snprintf(u->release, sizeof(u->release), "exec %d.%d",
+	     SysBase->LibNode.lib_Version, SysBase->SoftVer);
+    snprintf(u->version, sizeof(u->version), "bsdsocket %d.%d",
+	     SocketBase->lib_Version, SocketBase->lib_Revision);
+    strcpy(u->machine, (f & 0x80) ? "68060" : (f & AFF_68040) ? "68040" :
+	   (f & AFF_68030) ? "68030" : (f & AFF_68020) ? "68020" :
+	   (f & AFF_68010) ? "68010" : "68000");
+    return 0;
+}
+
+int
+ami_daemon(int nochdir, int noclose)
+{
+    errno = ENOSYS;		/* use "Run >NIL: iperf3 -s" */
+    return -1;
+}
+
+int
+ami_kill(int pid, int sig)
+{
+    errno = ESRCH;
+    return -1;
+}
+
+/* Test payload and cookies, not for cryptography (xorshift32) */
+void
+ami_random(void *out, size_t len)
+{
+    static uint32_t x;
+    unsigned char *p = out;
+
+    if (!x) {
+	struct EClockVal ev;
+	struct timeval tv;
+	ReadEClock(&ev);
+	ami_time(&tv);
+	x = ev.ev_lo ^ (tv.tv_sec << 12) ^ tv.tv_usec ^ (uint32_t) FindTask(NULL);
+	if (!x)
+	    x = 1;
+    }
+    while (len--) {
+	x ^= x << 13;
+	x ^= x >> 17;
+	x ^= x << 5;
+	*p++ = x >> 24;
+    }
+}
+
+/* ---- start-up -------------------------------------------------------- */
+
+int iperf_main(int argc, char **argv);
+
+static struct StackSwapStruct sss;
+static jmp_buf exit_buf;
+static int g_argc, g_rc;
+static char **g_argv;
+
+/* leaves the program on the original stack, see on_new_stack() */
+void
+ami_exit(int rc)
+{
+    g_rc = rc;
+    longjmp(exit_buf, 1);
+}
+
+static void __attribute__((noinline))
+run_main(void)
+{
+    if (!setjmp(exit_buf))
+	g_rc = iperf_main(g_argc, g_argv);
+}
+
+/* only globals in here: the stack changes under this function */
+static void __attribute__((noinline))
+on_new_stack(void)
+{
+    StackSwap(&sss);
+    run_main();
+    StackSwap(&sss);
+}
+
+static int
+open_all(void)
+{
+    struct TagItem tags[4];
+
+    if (OpenDevice((APTR) "timer.device", UNIT_VBLANK, (struct IORequest *) &timer_req, 0)) {
+	fprintf(stderr, "iperf3: no timer.device\n");
+	return 0;
+    }
+    timer_open = 1;
+    TimerBase = timer_req.tr_node.io_Device;
+    if (!(SocketBase = OpenLibrary((APTR) "bsdsocket.library", 4))) {
+	fprintf(stderr, "iperf3: cannot open bsdsocket.library V4, is the TCP/IP stack running?\n");
+	return 0;
+    }
+    /* tag array instead of the varargs stub: no stub code to trip over */
+    tags[0].ti_Tag = SBTM_SETVAL(SBTC_ERRNOPTR(sizeof(errno)));
+    tags[0].ti_Data = (ULONG) &errno;
+    tags[1].ti_Tag = SBTM_SETVAL(SBTC_BREAKMASK);
+    tags[1].ti_Data = SIGBREAKF_CTRL_C;
+    tags[2].ti_Tag = SBTM_SETVAL(SBTC_LOGTAGPTR);
+    tags[2].ti_Data = (ULONG) "iperf3";
+    tags[3].ti_Tag = TAG_END;
+    if (SocketBaseTagList(tags)) {
+	fprintf(stderr, "iperf3: cannot set up bsdsocket.library\n");
+	return 0;
+    }
+    return 1;
+}
+
+int
+main(int argc, char **argv)
+{
+    APTR stack;
+
+    g_argc = argc;
+    g_argv = argv;
+    g_rc = 20;
+    if (open_all()) {
+	if ((stack = AllocMem(STACK_SIZE, MEMF_PUBLIC))) {
+	    sss.stk_Lower = stack;
+	    sss.stk_Upper = (ULONG) stack + STACK_SIZE;
+	    sss.stk_Pointer = (APTR) sss.stk_Upper;
+	    on_new_stack();
+	    FreeMem(stack, STACK_SIZE);
+	} else
+	    fprintf(stderr, "iperf3: out of memory\n");
+    }
+    fflush(stdout);
+    if (SocketBase)
+	CloseLibrary(SocketBase);	/* also closes open sockets */
+    if (timer_open)
+	CloseDevice((struct IORequest *) &timer_req);
+    return g_rc == 1 ? 10 : g_rc;	/* RETURN_ERROR, so scripts can use IF ERROR */
+}

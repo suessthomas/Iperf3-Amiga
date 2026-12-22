@@ -279,7 +279,11 @@ netannounce(int domain, int proto, const char *local, const char *bind_dev, int 
      * result structure is set to AF_INET6.
      */
     if (domain == AF_UNSPEC && !local) {
+#ifdef __amigaos__
+	hints.ai_family = AF_INET;
+#else
 	hints.ai_family = AF_INET6;
+#endif
     }
     else {
 	hints.ai_family = domain;
@@ -390,6 +394,11 @@ Nread(int fd, char *buf, size_t count, int prot)
      * already know that fd has data on it (for example if we'd gotten
      * to here as the result of a select() call.
      */
+#ifdef __amigaos__
+    /* Stream sockets: the main loop has just selected them. Saves one or two
+       WaitSelect() calls per block, which are expensive on a 68k. */
+    if (prot != SOCK_DGRAM && !ami_is_nonblocking(fd))
+#endif
     {
         FD_ZERO(&rfdset);
         FD_SET(fd, &rfdset);
@@ -420,7 +429,11 @@ Nread(int fd, char *buf, size_t count, int prot)
          * forever for them. In the case of partial results, we need
          * to be able to read some bytes every nread_timeout seconds.
          */
+#ifdef __amigaos__
+        if (nleft > 0 && !ami_is_nonblocking(fd)) {
+#else
         if (nleft > 0) {
+#endif
             struct iperf_time now;
 
             /*

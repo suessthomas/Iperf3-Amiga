@@ -56,6 +56,8 @@ cJSON* iperf_json_printf(const char *format, ...);
 
 void iperf_dump_fdset(FILE *fp, const char *str, int nfds, fd_set *fds);
 
+cJSON *iperf_cJSON_GetObjectItemType(cJSON *j, char *item_string, int expected_type);
+
 #ifndef HAVE_DAEMON
 extern int daemon(int nochdir, int noclose);
 #endif /* HAVE_DAEMON */

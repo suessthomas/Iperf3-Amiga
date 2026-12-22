@@ -40,8 +40,12 @@
 #include <sys/select.h>
 #include <sys/types.h>
 #include <sys/time.h>
+#ifndef __amigaos__
 #include <sys/resource.h>
+#endif
+#ifndef __amigaos__
 #include <sys/utsname.h>
+#endif
 #include <time.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -57,6 +61,10 @@
  */
 int readentropy(void *out, size_t outsize)
 {
+#ifdef __amigaos__
+    ami_random(out, outsize);
+    return 0;
+#else
     static FILE *frandom;
     static const char rndfile[] = "/dev/urandom";
 
@@ -76,6 +84,7 @@ int readentropy(void *out, size_t outsize)
                       feof(frandom) ? "EOF" : strerror(errno));
     }
     return 0;
+#endif /* __amigaos__ */
 }
 
 
@@ -418,6 +427,42 @@ iperf_json_printf(const char *format, ...)
     }
     va_end(argp);
     return o;
+}
+
+/********************** cJSON GetObjectItem w/ Type Helper ********************/
+cJSON * iperf_cJSON_GetObjectItemType(cJSON * j, char * item_string, int expected_type){
+    cJSON *j_p;
+    if((j_p = cJSON_GetObjectItem(j, item_string)) != NULL)
+        switch(expected_type){
+        case cJSON_True:
+            if(cJSON_IsBool(j_p))
+                return j_p;
+            else
+                iperf_err(NULL, "iperf_cJSON_GetObjectItemType mismatch %s", item_string);
+            break;
+        case cJSON_String:
+            if(cJSON_IsString(j_p))
+                return j_p;
+            else
+                iperf_err(NULL, "iperf_cJSON_GetObjectItemType mismatch %s", item_string);
+            break;
+        case cJSON_Number:
+            if(cJSON_IsNumber(j_p))
+                return j_p;
+            else
+                iperf_err(NULL, "iperf_cJSON_GetObjectItemType mismatch %s", item_string);
+            break;
+        case cJSON_Array:
+            if(cJSON_IsArray(j_p))
+                return j_p;
+            else
+                iperf_err(NULL, "iperf_cJSON_GetObjectItemType mismatch %s", item_string);
+            break;
+        default:
+            iperf_err(NULL, "unsupported type");
+	}
+
+    return NULL;
 }
 
 /* Debugging routine to dump out an fd_set. */

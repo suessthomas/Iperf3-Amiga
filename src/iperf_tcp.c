@@ -182,7 +182,11 @@ iperf_tcp_listen(struct iperf_test *test)
 	 * More details in the comments in netanounce().
 	 */
 	if (test->settings->domain == AF_UNSPEC && !test->bind_address) {
+#ifdef __amigaos__
+	    hints.ai_family = AF_INET;
+#else
 	    hints.ai_family = AF_INET6;
+#endif
 	}
 	else {
 	    hints.ai_family = test->settings->domain;
