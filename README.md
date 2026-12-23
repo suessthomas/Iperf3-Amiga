@@ -6,12 +6,12 @@ running iperf3, in both directions.
 
 **Status: beta.** All functions below were tested in FS-UAE against iperf3
 3.22.2 on Linux. On real hardware, TCP and UDP work in both directions, tested
-with 3.15-amiga3 against iperf3 3.22.2 on Windows 11 and Linux (WSL):
+with 3.15-amiga4 against iperf3 3.22.2 on Windows 11 and Linux (WSL):
 
 | Machine | TCP/IP stack | TCP to / from the Amiga | UDP from the Amiga |
 |---|---|---|---|
-| Amiga 2000, 68060, ZZ9000 (Zorro II) | Roadshow | 1100 / 190 KB/s | 230 KB/s |
-| Amiga 500, 68030 | Roadshow | 770 / 270 KB/s | 570 KB/s |
+| Amiga 2000, 68060, ZZ9000 (Zorro II) | Roadshow | 1100 / 190 KB/s | 235 KB/s |
+| Amiga 500, 68030 | Roadshow | 800 / 310 KB/s | 575 KB/s |
 
 Do not use 3.15-amiga1 and -amiga2: the first hangs, the second can take the
 Amiga off the network when it sends UDP. Reports from other machines, network
@@ -47,9 +47,12 @@ With the Amiga as client, while the PC runs `iperf3 -s`:
 iperf3 -c <pc>                    Amiga -> PC
 iperf3 -c <pc> -R                 PC -> Amiga
 iperf3 -c <pc> -w 64K             with 64 KB socket buffers
-iperf3 -c <pc> -l 8K              with 8 KB per send/receive call
+iperf3 -c <pc> -l 4K              with 4 KB per send/receive call
 iperf3 -c <pc> -u -b 5M           UDP at 5 Mbit/s, shows losses
 ```
+
+On the Amiga 500 with 68030, `-l 4K` sends TCP about 20 % faster than the
+default of 128 KB; larger socket buffers (`-w 128K`) make it slower.
 
 `iperf3 --help` lists all options.
 
@@ -60,6 +63,8 @@ iperf3 -c <pc> -u -b 5M           UDP at 5 Mbit/s, shows losses
 - IPv4 only, no authentication, no `-D` (use `Run`), no CPU load (always 0 %),
   no retransmit counter when the Amiga sends. `--pacing-timer` below 10 ms
   counts as 10 ms.
+- At most 30 parallel streams, 15 with `--bidir`. `-Z` and `-A` from the client
+  are ignored.
 - The JSON type checks (CVE-2024-53580) and the limits for parameters from the
   client (CVE-2026-148288) of later versions are included. Still, do not leave
   the server reachable from the internet.

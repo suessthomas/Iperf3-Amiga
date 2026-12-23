@@ -2,7 +2,7 @@ Short:        iperf3 network speed test (port, 68k)
 Uploader:
 Author:       ESnet / Lawrence Berkeley National Laboratory
 Type:         comm/tcp
-Version:      3.15-amiga3
+Version:      3.15-amiga4
 Architecture: m68k-amigaos >= 2.0.4
 
 Unofficial AmigaOS port of iperf3 (https://github.com/esnet/iperf).
@@ -24,7 +24,8 @@ EXAMPLES
     iperf3 -c <pc>                     Amiga -> PC
     iperf3 -c <pc> -R                  PC -> Amiga
     iperf3 -c <pc> -w 64K              with 64 KB socket buffers
-    iperf3 -c <pc> -l 8K               with 8 KB per send/receive call
+    iperf3 -c <pc> -l 4K               with 4 KB per send/receive call; sends
+                                       faster on a 68030
     iperf3 -c <pc> -u -b 5M            UDP at 5 Mbit/s, shows losses
   -f K shows KBytes per second, -t 20 measures for 20 seconds.
 
@@ -38,6 +39,8 @@ DIFFERENCES TO OTHER SYSTEMS
     the client (CVE-2026-148288) of later versions are included. Still, do not
     leave the server reachable from the internet.
   - --pacing-timer below 10 ms counts as 10 ms.
+  - At most 30 parallel streams, 15 with --bidir. -Z and -A from the client
+    are ignored.
   - The UDP hello of iperf3 has no fixed byte order. This port uses that of
     PCs, so UDP does not work with other big endian systems; TCP does.
 
@@ -48,6 +51,10 @@ PROBLEMS
     UnSetEnv IPERF3TRACE
 
 HISTORY
+  3.15-amiga4  - Server no longer fails when the client uses -Z or -A.
+               - TCP sending costs less CPU time (68030: about 15 % faster).
+               - UDP receiving costs less CPU time.
+               - Limit for parallel streams instead of failing in the test.
   3.15-amiga3  - UDP: sending faster than the network card no longer takes the
                  whole Amiga off the network.
                - Sending at a fixed rate (-b) reaches the rate on slow CPUs. The

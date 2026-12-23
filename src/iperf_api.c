@@ -1714,6 +1714,12 @@ iperf_parse_arguments(struct iperf_test *test, int argc, char **argv)
         return -1;
     }
 
+#ifdef __amigaos__
+    if (test->num_streams > MAX_STREAMS / STREAM_SOCKETS(test)) {
+	i_errno = IENUMSTREAMS;
+	return -1;
+    }
+#endif
     if (blksize == 0) {
 	if (test->protocol->id == Pudp)
 	    blksize = 0;	/* try to dynamically determine from MSS */
@@ -1938,6 +1944,11 @@ iperf_send(struct iperf_test *test, fd_set *write_setP)
 		    i_errno = IESTREAMWRITE;
 		    return r;
 		}
+#ifdef __amigaos__
+		/* socket full: the other rounds would only fail */
+		if (sp->pending_size && write_setP != NULL)
+		    FD_CLR(sp->socket, write_setP);
+#endif
 		streams_active = 1;
 		test->bytes_sent += r;
 		if (!sp->pending_size)
@@ -1977,6 +1988,25 @@ iperf_recv(struct iperf_test *test, fd_set *read_setP)
 	    }
 	    test->bytes_received += r;
 	    ++test->blocks_received;
+#ifdef __amigaos__
+	    /* UDP: take what is there, a round of the main loop per packet is
+	     * expensive. Not with -n and -k, which are checked in that loop. */
+	    if (test->protocol->id == Pudp && test->settings->bytes == 0 &&
+		test->settings->blocks == 0 && ami_is_nonblocking(sp->socket)) {
+		int i;
+
+		for (i = 1; i < AMIGA_UDP_BATCH && r > 0; i++) {
+		    if ((r = sp->rcv(sp)) < 0) {
+			i_errno = IESTREAMREAD;
+			return r;
+		    }
+		    if (r > 0) {
+			test->bytes_received += r;
+			++test->blocks_received;
+		    }
+		}
+	    }
+#endif
 	    FD_CLR(sp->socket, read_setP);
 	}
     }
@@ -2306,7 +2336,11 @@ get_parameters(struct iperf_test *test)
 	if ((j_p = iperf_cJSON_GetObjectItemType(j, "omit", cJSON_Number)) != NULL)
 	    test->omit = j_p->valueint;
 	if ((j_p = iperf_cJSON_GetObjectItemType(j, "server_affinity", cJSON_Number)) != NULL)
+#ifndef __amigaos__	/* one CPU: ignore it instead of failing */
 	    test->server_affinity = j_p->valueint;
+#else
+	    ;
+#endif
 	if ((j_p = iperf_cJSON_GetObjectItemType(j, "time", cJSON_Number)) != NULL)
 	    test->duration = j_p->valueint;
         test->settings->bytes = 0;
@@ -2356,7 +2390,7 @@ get_parameters(struct iperf_test *test)
 	if ((j_p = iperf_cJSON_GetObjectItemType(j, "repeating_payload", cJSON_Number)) != NULL)
 	    test->repeating_payload = 1;
 	if ((j_p = iperf_cJSON_GetObjectItemType(j, "zerocopy", cJSON_Number)) != NULL)
-	    test->zerocopy = j_p->valueint;
+	    test->zerocopy = j_p->valueint && has_sendfile();
 #if defined(HAVE_DONT_FRAGMENT)
 	if ((j_p = iperf_cJSON_GetObjectItemType(j, "dont_fragment", cJSON_Number)) != NULL)
 	    test->settings->dont_fragment = j_p->valueint;
@@ -2369,7 +2403,7 @@ get_parameters(struct iperf_test *test)
 	if (test->settings->blksize < 0 || test->settings->blksize > MAX_BLOCKSIZE) {
 	    i_errno = IEBLOCKSIZE;
 	    r = -1;
-	} else if (test->num_streams < 1 || test->num_streams > MAX_STREAMS) {
+	} else if (test->num_streams < 1 || test->num_streams > MAX_STREAMS / STREAM_SOCKETS(test)) {
 	    i_errno = IENUMSTREAMS;
 	    r = -1;
 	} else if (test->omit < 0 || test->omit > 600 ||

@@ -24,7 +24,7 @@
 #define MAX_SOCK 64
 
 const char ver_tag[] __attribute__((used)) =
-    "$VER: iperf3 3.15.3 (" AMIGA_DATE ") AmigaOS port, " AMIGA_CPU;
+    "$VER: iperf3 3.15.4 (" AMIGA_DATE ") AmigaOS port, " AMIGA_CPU;
 
 struct Library *SocketBase;
 struct Device *TimerBase;
@@ -101,8 +101,14 @@ static void
 check_break(int interrupted)
 {
     ULONG got = SetSignal(0, SIGBREAKF_CTRL_C);
-    if (interrupted || (got & SIGBREAKF_CTRL_C))
+    static int breaking;
+
+    /* only once: raise() resets the handler, a second one would end the
+     * program without the cleanup in main() */
+    if (!breaking && (interrupted || (got & SIGBREAKF_CTRL_C))) {
+	breaking = 1;
 	raise(SIGINT);
+    }
 }
 
 static long
@@ -131,6 +137,7 @@ static struct timeval last_sleep;
 static ULONG full_nap;		/* us to sleep because send() failed */
 static int send_full;
 static int udp_sent;		/* since the last ami_select() */
+static int udp_sender;		/* a UDP socket that has sent is open */
 static unsigned char dgram[MAX_SOCK];
 
 static ULONG
@@ -162,10 +169,21 @@ note_blocking(int s)
 	nonblock[s] = 0;
 }
 
+/* a descriptor beyond the fd_set would write over other memory */
+static int
+fits(int s)
+{
+    if (s < FD_SETSIZE)
+	return s;
+    CloseSocket(s);
+    errno = EMFILE;
+    return -1;
+}
+
 int
 ami_socket(int domain, int type, int proto)
 {
-    int s = socket(domain, type, proto);
+    int s = fits(socket(domain, type, proto));
     note_blocking(s);
     if (s >= 0 && s < MAX_SOCK)
 	dgram[s] = type == SOCK_DGRAM;
@@ -187,7 +205,7 @@ ami_listen(int s, int backlog)
 int
 ami_accept(int s, struct sockaddr *a, socklen_t *len)
 {
-    int n = accept(s, a, len);
+    int n = fits(accept(s, a, len));
     note_blocking(n);
     if (n >= 0 && n < MAX_SOCK)
 	dgram[n] = 0;
@@ -245,9 +263,10 @@ ami_select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *tv)
      */
     ULONG r0 = r ? r->__fds_bits[0] : 0, w0 = w ? w->__fds_bits[0] : 0;
     struct timeval t0, t1;
-    int rc, err;
+    int rc, err, timed = udp_sender || send_full || trace_fh;
 
-    ami_time(&t0);
+    if (timed)			/* the CIA is slow, plain TCP needs no times */
+	ami_time(&t0);
     if (send_full) {
 	full_nap = full_nap ? full_nap * 2 : NAP_FULL;
 	if (full_nap > NAP_FULL_MAX)
@@ -264,9 +283,11 @@ ami_select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *tv)
     udp_sent = 0;
     rc = WaitSelect(n, (APTR) r, (APTR) w, (APTR) e, (APTR) tv, NULL);
     err = errno;
-    ami_time(&t1);
-    if (us_since(&t0, &t1) >= REAL_WAIT)
-	last_sleep = t1;
+    if (timed) {
+	ami_time(&t1);
+	if (us_since(&t0, &t1) >= REAL_WAIT)
+	    last_sleep = t1;
+    }
     if (trace_fh) {
 	n_select++;
 	if (us_since(&t0, &t1) < 1000)
@@ -341,12 +362,17 @@ ami_is_nonblocking(int s)
 ssize_t
 ami_read(int fd, void *buf, size_t len)
 {
+    long r;
+    int err;
+
     if (fd >= AMI_FILE)
 	return read(fd - AMI_FILE, buf, len);
-    len = recv(fd, buf, len, 0);
+    r = recv(fd, buf, len, 0);
+    err = errno;
     n_recv++;
-    trace("recv %d -> %ld errno=%d\n", fd, (long) len, (long) len < 0 ? errno : 0);
-    return sockret(len);
+    trace("recv %d -> %ld errno=%d\n", fd, r, r < 0 ? err : 0);
+    errno = err;
+    return sockret(r);
 }
 
 ssize_t
@@ -354,17 +380,18 @@ ami_write(int fd, const void *buf, size_t len)
 {
     struct timeval t0, t1;
     ULONG us;
+    long r;
     int err;
 
     if (fd >= AMI_FILE)
 	return write(fd - AMI_FILE, buf, len);
     if (trace_fh)
 	ami_time(&t0);
-    len = send(fd, (APTR) buf, len, 0);
+    r = send(fd, (APTR) buf, len, 0);
     err = errno;
     if (fd >= 0 && fd < MAX_SOCK && dgram[fd])
-	udp_sent = 1;
-    if ((long) len >= 0)
+	udp_sent = udp_sender = 1;
+    if (r >= 0)
 	full_nap = 0;
     else if (err == ENOBUFS)
 	send_full = 1;
@@ -374,14 +401,14 @@ ami_write(int fd, const void *buf, size_t len)
 	n_send++;
 	if (us > max_send)
 	    max_send = us;
-	if ((long) len < 0) {
+	if (r < 0) {
 	    n_fail++;
 	    last_err = err;
 	}
-	trace("send %d -> %ld errno=%d %lu us\n", fd, (long) len, (long) len < 0 ? err : 0, us);
+	trace("send %d -> %ld errno=%d %lu us\n", fd, r, r < 0 ? err : 0, us);
     }
     errno = err;
-    return sockret(len);
+    return sockret(r);
 }
 
 int
@@ -401,6 +428,8 @@ ami_close(int fd)
 	return -1;
     }
     note_blocking(fd);
+    if (fd < MAX_SOCK && dgram[fd])
+	udp_sent = udp_sender = 0;
     return CloseSocket(fd);
 }
 
@@ -606,11 +635,14 @@ ami_random(void *out, size_t len)
 	if (!x)
 	    x = 1;
     }
-    while (len--) {
+    while (len) {
+	size_t n = len < 4 ? len : 4;
 	x ^= x << 13;
 	x ^= x >> 17;
 	x ^= x << 5;
-	*p++ = x >> 24;
+	memcpy(p, &x, n);
+	p += n;
+	len -= n;
     }
 }
 

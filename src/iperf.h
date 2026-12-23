@@ -425,7 +425,13 @@ struct iperf_test
 #define MAX_TIME 86400
 #define MAX_BURST 1000
 #define MAX_MSS (9 * 1024)
+#ifdef __amigaos__
+#define MAX_STREAMS 30	/* 64 descriptors per task; --bidir takes two each */
+#define STREAM_SOCKETS(test) ((test)->mode == BIDIRECTIONAL ? 2 : 1)
+#else
+#define STREAM_SOCKETS(test) 1
 #define MAX_STREAMS 128
+#endif
 
 #define TIMESTAMP_FORMAT "%c "
 
