@@ -2036,8 +2036,15 @@ iperf_create_send_timers(struct iperf_test * test)
     SLIST_FOREACH(sp, &test->streams, streams) {
         sp->green_light = 1;
 	if (test->settings->rate != 0 && sp->sender) {
+	    int pacing = test->settings->pacing_timer;
+#ifdef __amigaos__
+	    /* the PC's 1 ms is less than one round of the main loop on a slow
+	     * CPU, which then never sleeps; also when the client asks for it */
+	    if (pacing < AMIGA_MIN_PACING)
+		pacing = AMIGA_MIN_PACING;
+#endif
 	    cd.p = sp;
-	    sp->send_timer = tmr_create(NULL, send_timer_proc, cd, test->settings->pacing_timer, 1);
+	    sp->send_timer = tmr_create(NULL, send_timer_proc, cd, pacing, 1);
 	    if (sp->send_timer == NULL) {
 		i_errno = IEINITTEST;
 		return -1;

@@ -148,4 +148,7 @@ void ami_exit(int) __attribute__((noreturn));
 #endif
 
 #endif /* AMIGA_IMPL */
+/* shortest interval of the send pacing in us, see iperf_create_send_timers() */
+#define AMIGA_MIN_PACING 10000
+
 #endif

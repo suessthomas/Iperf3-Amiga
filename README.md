@@ -5,16 +5,17 @@ It measures the TCP and UDP throughput between an Amiga and any other computer
 running iperf3, in both directions.
 
 **Status: beta.** All functions below were tested in FS-UAE against iperf3
-3.22.2 on Linux. On real hardware, TCP sending works with 3.15-amiga2:
+3.22.2 on Linux. On real hardware, TCP and UDP work in both directions, tested
+with 3.15-amiga3 against iperf3 3.22.2 on Windows 11 and Linux (WSL):
 
-| Machine | TCP/IP stack | Tested |
-|---|---|---|
-| Amiga 2000, 68060, ZZ9000 | Roadshow | client to a Windows 11 PC, server for the Amiga 500 |
-| Amiga 500, 68030 | Roadshow | client to a Windows 11 PC and to the Amiga 2000 |
+| Machine | TCP/IP stack | TCP to / from the Amiga | UDP from the Amiga |
+|---|---|---|---|
+| Amiga 2000, 68060, ZZ9000 (Zorro II) | Roadshow | 1100 / 190 KB/s | 230 KB/s |
+| Amiga 500, 68030 | Roadshow | 770 / 270 KB/s | 570 KB/s |
 
-UDP and the reverse direction (`-R`) are not yet tested on real hardware.
-Reports from other machines, network cards and stacks are welcome, please open
-an issue.
+Do not use 3.15-amiga1 and -amiga2: the first hangs, the second can take the
+Amiga off the network when it sends UDP. Reports from other machines, network
+cards and stacks are welcome, please open an issue.
 
 ## Download
 
@@ -57,7 +58,8 @@ iperf3 -c <pc> -u -b 5M           UDP at 5 Mbit/s, shows losses
 - Based on iperf 3.15, the last version without threads: a `bsdsocket.library`
   descriptor belongs to one task. It talks to newer versions.
 - IPv4 only, no authentication, no `-D` (use `Run`), no CPU load (always 0 %),
-  no retransmit counter when the Amiga sends.
+  no retransmit counter when the Amiga sends. `--pacing-timer` below 10 ms
+  counts as 10 ms.
 - The JSON type checks (CVE-2024-53580) and the limits for parameters from the
   client (CVE-2026-148288) of later versions are included. Still, do not leave
   the server reachable from the internet.

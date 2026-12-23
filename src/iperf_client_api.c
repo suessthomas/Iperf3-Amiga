@@ -629,7 +629,10 @@ iperf_run_client(struct iperf_test * test)
 	        startup = 0;
 
 		// Set non-blocking for non-UDP tests
-		if (test->protocol->id != Pudp) {
+#ifndef __amigaos__	/* there UDP senders must not block either */
+		if (test->protocol->id != Pudp)
+#endif
+		{
 		    SLIST_FOREACH(sp, &test->streams, streams) {
 			setnonblocking(sp->socket, 1);
 		    }

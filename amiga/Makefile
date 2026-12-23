@@ -1,6 +1,6 @@
 # iperf3 for AmigaOS 68k. Run inside the amiga-compiler image:  make -j8
 CC     = m68k-amigaos-gcc
-DATE  ?= 22.12.2026
+DATE  ?= 23.12.2026
 SRC    = cjson dscp iperf_api iperf_client_api iperf_error iperf_locale \
          iperf_server_api iperf_tcp iperf_time iperf_udp iperf_util \
          main net tcp_info timer units

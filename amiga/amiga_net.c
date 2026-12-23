@@ -24,13 +24,14 @@
 #define MAX_SOCK 64
 
 const char ver_tag[] __attribute__((used)) =
-    "$VER: iperf3 3.15.2 (" AMIGA_DATE ") AmigaOS port, " AMIGA_CPU;
+    "$VER: iperf3 3.15.3 (" AMIGA_DATE ") AmigaOS port, " AMIGA_CPU;
 
 struct Library *SocketBase;
 struct Device *TimerBase;
 const struct in6_addr ami_in6addr_any;
 
 static struct timerequest timer_req;
+static struct MsgPort *timer_port;
 static int timer_open;
 static unsigned char nonblock[MAX_SOCK];
 
@@ -42,6 +43,8 @@ static unsigned char nonblock[MAX_SOCK];
 static BPTR trace_fh;
 static int trace_lines = 300;
 static ULONG n_select, n_ready, n_send, n_recv, trace_sec;
+static ULONG n_fail, n_nap, max_send;
+static int last_err;
 
 static void
 trace(const char *fmt, ...)
@@ -75,9 +78,10 @@ trace_summary(void)
     trace_sec = tv.tv_sec;
     if (trace_lines < 60)
 	trace_lines = 60;	/* the summaries always get through */
-    trace("== select %lu (ready at once %lu) send %lu recv %lu\n",
-	  n_select, n_ready, n_send, n_recv);
-    n_select = n_ready = n_send = n_recv = 0;
+    trace("== select %lu (ready at once %lu) send %lu (failed %lu, errno %d, longest %lu us) recv %lu naps %lu\n",
+	  n_select, n_ready, n_send, n_fail, last_err, max_send, n_recv, n_nap);
+    n_select = n_ready = n_send = n_recv = n_fail = n_nap = max_send = 0;
+    last_err = 0;
 }
 
 static void
@@ -87,6 +91,7 @@ trace_open(void)
 
     if (GetVar((APTR) "IPERF3TRACE", (APTR) name, sizeof(name), 0) > 0)
 	trace_fh = Open((APTR) name, MODE_NEWFILE);
+    trace("%s, task priority %d\n", ver_tag + 6, FindTask(NULL)->tc_Node.ln_Pri);
 }
 
 /* ---- Ctrl-C ---------------------------------------------------------- */
@@ -108,6 +113,46 @@ sockret(long r)
     return r;
 }
 
+/* ---- giving the TCP/IP stack its time --------------------------------- */
+
+/*
+ * The network driver and the stack are tasks like this one. A UDP sender that
+ * never sleeps, because it is faster than the card, takes the whole Amiga off
+ * the network, so sleep for real now and then. TCP has its window for that and
+ * would only lose speed.
+ */
+#define BUSY_MAX 20000		/* us without a sleep before a nap */
+#define REAL_WAIT 3000		/* a WaitSelect() this long has slept */
+#define NAP_BUSY 4000
+#define NAP_FULL 5000		/* send buffers full; doubles up to ... */
+#define NAP_FULL_MAX 40000
+
+static struct timeval last_sleep;
+static ULONG full_nap;		/* us to sleep because send() failed */
+static int send_full;
+static int udp_sent;		/* since the last ami_select() */
+static unsigned char dgram[MAX_SOCK];
+
+static ULONG
+us_since(const struct timeval *t0, const struct timeval *t1)
+{
+    long s = t1->tv_sec - t0->tv_sec;
+
+    if (s < 0 || s > 1000)
+	return 1000000000UL;
+    return s * 1000000 + t1->tv_usec - t0->tv_usec;
+}
+
+static void
+nap(ULONG us)
+{
+    timer_req.tr_node.io_Command = TR_ADDREQUEST;
+    timer_req.tr_time.tv_secs = 0;
+    timer_req.tr_time.tv_micro = us;
+    DoIO((struct IORequest *) &timer_req);
+    n_nap++;
+}
+
 /* ---- sockets --------------------------------------------------------- */
 
 static void
@@ -122,6 +167,8 @@ ami_socket(int domain, int type, int proto)
 {
     int s = socket(domain, type, proto);
     note_blocking(s);
+    if (s >= 0 && s < MAX_SOCK)
+	dgram[s] = type == SOCK_DGRAM;
     return sockret(s);
 }
 
@@ -142,6 +189,8 @@ ami_accept(int s, struct sockaddr *a, socklen_t *len)
 {
     int n = accept(s, a, len);
     note_blocking(n);
+    if (n >= 0 && n < MAX_SOCK)
+	dgram[n] = 0;
     return sockret(n);
 }
 
@@ -196,21 +245,38 @@ ami_select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *tv)
      */
     ULONG r0 = r ? r->__fds_bits[0] : 0, w0 = w ? w->__fds_bits[0] : 0;
     struct timeval t0, t1;
-    int rc;
+    int rc, err;
 
-    if (trace_fh)
+    ami_time(&t0);
+    if (send_full) {
+	full_nap = full_nap ? full_nap * 2 : NAP_FULL;
+	if (full_nap > NAP_FULL_MAX)
+	    full_nap = NAP_FULL_MAX;
+	send_full = 0;
+	nap(full_nap);
 	ami_time(&t0);
+	last_sleep = t0;
+    } else if (udp_sent && us_since(&last_sleep, &t0) > BUSY_MAX) {
+	nap(NAP_BUSY);
+	ami_time(&t0);
+	last_sleep = t0;
+    }
+    udp_sent = 0;
     rc = WaitSelect(n, (APTR) r, (APTR) w, (APTR) e, (APTR) tv, NULL);
+    err = errno;
+    ami_time(&t1);
+    if (us_since(&t0, &t1) >= REAL_WAIT)
+	last_sleep = t1;
     if (trace_fh) {
-	ami_time(&t1);
 	n_select++;
-	if (rc > 0 && (t1.tv_sec - t0.tv_sec) * 1000000 + t1.tv_usec - t0.tv_usec < 1000)
+	if (us_since(&t0, &t1) < 1000)
 	    n_ready++;
 	trace("select n=%d r=%lx w=%lx t=%ld.%06ld -> %d r=%lx w=%lx errno=%d\n", n, r0, w0,
 	      tv ? (long) tv->tv_sec : -1L, tv ? (long) tv->tv_usec : 0L, rc,
-	      r ? r->__fds_bits[0] : 0, w ? w->__fds_bits[0] : 0, rc < 0 ? errno : 0);
+	      r ? r->__fds_bits[0] : 0, w ? w->__fds_bits[0] : 0, rc < 0 ? err : 0);
 	trace_summary();
     }
+    errno = err;
     return sockret(rc);
 }
 
@@ -286,11 +352,35 @@ ami_read(int fd, void *buf, size_t len)
 ssize_t
 ami_write(int fd, const void *buf, size_t len)
 {
+    struct timeval t0, t1;
+    ULONG us;
+    int err;
+
     if (fd >= AMI_FILE)
 	return write(fd - AMI_FILE, buf, len);
+    if (trace_fh)
+	ami_time(&t0);
     len = send(fd, (APTR) buf, len, 0);
-    n_send++;
-    trace("send %d -> %ld errno=%d\n", fd, (long) len, (long) len < 0 ? errno : 0);
+    err = errno;
+    if (fd >= 0 && fd < MAX_SOCK && dgram[fd])
+	udp_sent = 1;
+    if ((long) len >= 0)
+	full_nap = 0;
+    else if (err == ENOBUFS)
+	send_full = 1;
+    if (trace_fh) {
+	ami_time(&t1);
+	us = us_since(&t0, &t1);
+	n_send++;
+	if (us > max_send)
+	    max_send = us;
+	if ((long) len < 0) {
+	    n_fail++;
+	    last_err = err;
+	}
+	trace("send %d -> %ld errno=%d %lu us\n", fd, (long) len, (long) len < 0 ? err : 0, us);
+    }
+    errno = err;
     return sockret(len);
 }
 
@@ -562,7 +652,10 @@ open_all(void)
 {
     struct TagItem tags[4];
 
-    if (OpenDevice((APTR) "timer.device", UNIT_VBLANK, (struct IORequest *) &timer_req, 0)) {
+    if (!(timer_port = CreateMsgPort()))
+	return 0;
+    timer_req.tr_node.io_Message.mn_ReplyPort = timer_port;
+    if (OpenDevice((APTR) "timer.device", UNIT_MICROHZ, (struct IORequest *) &timer_req, 0)) {
 	fprintf(stderr, "iperf3: no timer.device\n");
 	return 0;
     }
@@ -613,5 +706,7 @@ main(int argc, char **argv)
 	CloseLibrary(SocketBase);	/* also closes open sockets */
     if (timer_open)
 	CloseDevice((struct IORequest *) &timer_req);
+    if (timer_port)
+	DeleteMsgPort(timer_port);
     return g_rc == 1 ? 10 : g_rc;	/* RETURN_ERROR, so scripts can use IF ERROR */
 }

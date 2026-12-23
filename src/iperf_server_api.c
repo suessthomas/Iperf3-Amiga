@@ -735,8 +735,11 @@ iperf_run_server(struct iperf_test *test)
                              * We need this to allow a server receiver to
                              * maintain interactivity with the control channel.
                              */
+#ifndef __amigaos__	/* there UDP senders must not block either */
                             if (test->protocol->id != Pudp ||
-                                !sp->sender) {
+                                !sp->sender)
+#endif
+                            {
                                 setnonblocking(s, 1);
                             }
 

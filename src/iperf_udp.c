@@ -251,6 +251,10 @@ iperf_udp_send(struct iperf_stream *sp)
     r = Nwrite(sp->socket, sp->buffer, size, Pudp);
 
     if (r <= 0) {
+#ifdef __amigaos__
+        if (r == 0)             /* nonblocking here: would have blocked */
+            r = NET_SOFTERROR;
+#endif
         --sp->packet_count;     /* Don't count messages that no data was sent from them.
                                  * Allows "resending" a massage with the same numbering */
         if (r < 0) {
